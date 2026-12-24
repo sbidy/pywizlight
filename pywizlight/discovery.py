@@ -14,6 +14,8 @@ _LOGGER = logging.getLogger(__name__)
 
 PORT = 38899
 DEFAULT_WAIT_TIME = 5.0
+# How long to wait for the event loop to report that the socket is closed
+CLOSE_TIMEOUT = 1.0
 
 # Note: The IP and address we give the bulb does not matter because
 # we have register set to false which is telling the bulb to remove
@@ -66,11 +68,13 @@ class BroadcastProtocol(asyncio.DatagramProtocol):
     def connection_lost(self, exc: Any) -> None:
         """Return connection error."""
         _LOGGER.debug("Closing UDP discovery")
+        self.transport = None
+        if self.future.done():
+            return
         if exc is None:
             self.future.set_result(None)
         else:
             self.future.set_exception(exc)
-        self.transport = None
 
 
 async def find_wizlights(
@@ -86,7 +90,13 @@ async def find_wizlights(
     )
     await asyncio.sleep(wait_time)
     transport.close()
-    await future
+    try:
+        await asyncio.wait_for(future, timeout=CLOSE_TIMEOUT)
+    except asyncio.TimeoutError:
+        # The Windows ProactorEventLoop does not reliably call connection_lost
+        # for UDP transports. Drop the transport here to stop the broadcasts.
+        _LOGGER.debug("Timed out waiting for connection_lost; proceeding anyway")
+        protocol.transport = None
     bulbs = registry.bulbs()
     for bulb in bulbs:
         _LOGGER.info(f"Discovered bulb {bulb.ip_address} with MAC {bulb.mac_address}")
