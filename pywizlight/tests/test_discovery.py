@@ -93,3 +93,24 @@ async def test_discover_lights(mock_discovery_aio_protocol):
     protocol.connection_lost(None)
     bulbs = await task
     assert len(bulbs) == 2
+
+
+@pytest.mark.asyncio
+async def test_find_wizlights_without_connection_lost(mock_discovery_aio_protocol):
+    """Test that a missing connection_lost call does not block discovery."""
+    with patch("pywizlight.discovery.CLOSE_TIMEOUT", 0.02):
+        task = asyncio.create_task(find_wizlights(wait_time=0.02))
+        transport_protocol = await mock_discovery_aio_protocol()
+        protocol: BroadcastProtocol = transport_protocol[1]
+        protocol.datagram_received(
+            b'{"method":"registration","env":"pro","result":{"mac":"d8a01199cf31","success":true}}',
+            ("1.3.4.2", 1234),
+        )
+        bulbs = await asyncio.wait_for(task, timeout=1)
+
+    assert bulbs == [DiscoveredBulb(ip_address="1.3.4.2", mac_address="d8a01199cf31")]
+    # No more broadcasts are sent on the closed transport
+    assert protocol.transport is None
+    # The event loop may still report the closed connection later on
+    protocol.connection_lost(None)
+    protocol.connection_lost(OSError())
